@@ -205,6 +205,7 @@ class Heat(Base):
         out = s.sample()
         self.assertTrue(out["cpu"]["throttleKnown"])
         self.assertFalse(out["cpu"]["throttling"])
+        self.assertFalse(out["cpu"]["throttledBefore"])
         self.assertIsNone(out["cpu"]["throttledAgo"])
         self.tree.write("sys/devices/system/cpu/cpu2/thermal_throttle/core_throttle_count", "3\n")
         self.clock.t += 2
@@ -214,6 +215,7 @@ class Heat(Base):
         self.clock.t += 120
         out = s.sample()
         self.assertFalse(out["cpu"]["throttling"])
+        self.assertTrue(out["cpu"]["throttledBefore"])
         self.assertEqual(out["cpu"]["throttledAgo"], 120)
 
     def test_no_counters_means_unknown_not_fine(self):

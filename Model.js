@@ -99,7 +99,7 @@ function derive(s) {
     gpu: false, gpuAsleep: false, gpuName: "", gpuUtil: 0, vramFrac: 0, vramUsed: 0, vramTotal: 0,
     gpuTemp: null, gpuLimit: null, gpuPower: null, gpuPowerLimit: null, gpuThrottle: "",
     temp: null, tempLimit: null, tempNvme: null,
-    throttleKnown: false, throttling: false, throttledAgo: null,
+    throttleKnown: false, throttling: false, throttledAgo: null, throttledBefore: false,
     netRx: 0, netTx: 0, diskRead: 0, diskWrite: 0,
     psi: {}, flags: {}, scores: {}, strain: 0, driver: "cpu", driverLabel: "CPU",
     heatSource: "CPU", stalled: false,
@@ -120,6 +120,7 @@ function derive(s) {
   d.throttleKnown = cpu.throttleKnown === true
   d.throttling = cpu.throttling === true
   d.throttledAgo = num(cpu.throttledAgo)
+  d.throttledBefore = cpu.throttledBefore === true
 
   // MemAvailable, not MemFree: page cache is not pressure.
   var mem = s.mem || {}
@@ -303,12 +304,18 @@ function heatValue(d) {
 function heatNote(d) {
   var parts = []
   if (d.temp !== null) {
+    // The row's own value is the CPU unless the GPU leads, so say "CPU"
+    // only when it would otherwise be ambiguous.
+    var cpu = d.heatSource === "GPU" ? "CPU " + tempText(d.temp) + ", " : ""
     if (d.flags.cpuThrottling) parts.push("CPU throttling now")
-    else if (d.tempLimit) parts.push("CPU throttles at " + tempText(d.tempLimit))
-    if (!d.flags.cpuThrottling && d.throttleKnown)
-      parts.push(d.throttledAgo !== null ? "last throttled " + agoText(d.throttledAgo) : "no throttling")
+    else if (d.tempLimit) parts.push(cpu + "throttles at " + tempText(d.tempLimit))
+    else if (cpu) parts.push("CPU " + tempText(d.temp))
+    if (!d.flags.cpuThrottling && d.throttleKnown) {
+      if (d.throttledAgo !== null) parts.push("last throttled " + agoText(d.throttledAgo))
+      else parts.push(d.throttledBefore ? "throttled earlier" : "never throttled")
+    }
   }
-  if (d.gpu && d.gpuTemp !== null) parts.push(d.heatSource === "GPU" ? "CPU " + tempText(d.temp) : "GPU " + tempText(d.gpuTemp))
+  if (d.gpu && d.gpuTemp !== null && d.heatSource !== "GPU") parts.push("GPU " + tempText(d.gpuTemp))
   if (d.tempNvme !== null) parts.push("NVMe " + tempText(d.tempNvme))
   return parts.join(" · ")
 }

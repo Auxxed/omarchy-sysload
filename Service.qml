@@ -33,7 +33,18 @@ Item {
     for (var k in watchers) if (k !== key) next[k] = true
     if (on) next[key] = true
     watchers = next
-    if (on) Qt.callLater(request)
+    if (on) {
+      // Per-process CPU needs two readings: one now, one a moment later,
+      // so the program list fills in without waiting a whole interval.
+      Qt.callLater(request)
+      primeTimer.restart()
+    }
+  }
+
+  Timer {
+    id: primeTimer
+    interval: 700
+    onTriggered: root.request()
   }
 
   property var d: Model.empty()

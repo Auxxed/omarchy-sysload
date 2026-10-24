@@ -819,6 +819,9 @@ class Sampler:
                 "busy": finite(busy, 4), "mhz": finite(mhz, 0), "maxMhz": finite(max_mhz, 0),
                 "running": st["running"], "blocked": st["blocked"],
                 "throttleKnown": throttle is not None, "throttling": throttling,
+                # Throttled at some point since boot (the counters say so),
+                # even if before this sampler started watching.
+                "throttledBefore": bool(throttle),
                 "throttledAgo": finite(now - self.throttled_at, 0) if self.throttled_at is not None else None,
             },
             "load": self.read_load(),

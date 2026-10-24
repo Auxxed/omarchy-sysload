@@ -119,7 +119,8 @@ Panel {
   function rowNote(r) {
     if (listKind === "mem") return r.cpu >= 1 ? Model.cpuText(r.cpu) + " CPU" : ""
     if (listKind === "vram") return Model.bytes(r.rss) + " RAM"
-    return Model.bytes(r.rss)
+    // Kernel threads hold no memory of their own; "0 B" is just noise.
+    return r.rss > 0 ? Model.bytes(r.rss) : ""
   }
 
   // The faint bar behind a row is its share of the whole machine, not of

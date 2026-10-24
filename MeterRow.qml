@@ -94,6 +94,8 @@ Item {
     anchors.topMargin: Style.space(2)
     text: root.note
     textFormat: Text.PlainText
+    wrapMode: Text.WordWrap
+    maximumLineCount: 2
     elide: Text.ElideRight
     color: root.stalled ? root.hotColor : root.foreground
     opacity: root.stalled ? 0.9 : 0.5

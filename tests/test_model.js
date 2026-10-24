@@ -86,7 +86,9 @@ test("throttling pins heat and leads", () => {
 test("heat is measured against TjMax, from 50°C", () => {
   const d = M.derive(sample({ temp: { cpu: 83, cpuLimit: 100 } }))
   assert.ok(Math.abs(d.scores.heat - 0.66) < 1e-9)
-  assert.strictEqual(M.heatNote(d), "CPU throttles at 100°C · no throttling")
+  assert.strictEqual(M.heatNote(d), "throttles at 100°C · never throttled")
+  const before = M.derive(sample({ cpu: { busy: 0.2, throttleKnown: true, throttledBefore: true }, temp: { cpu: 83, cpuLimit: 100 } }))
+  assert.strictEqual(M.heatNote(before), "throttles at 100°C · throttled earlier")
   const amd = M.derive(sample({ temp: { cpu: 90, cpuLimit: null } }))
   assert.strictEqual(amd.scores.heat, 0)
 })
@@ -95,7 +97,9 @@ test("heat names the hotter part relative to its own limit", () => {
   const d = M.derive(sample({ temp: { cpu: 55, cpuLimit: 100, nvme: 40 }, gpu: Object.assign({}, GPU, { temp: 88 }) }))
   assert.strictEqual(d.heatSource, "GPU")
   assert.strictEqual(M.heatValue(d), "GPU 88°C")
-  assert.strictEqual(M.heatNote(d), "CPU throttles at 100°C · no throttling · CPU 55°C · NVMe 40°C")
+  assert.strictEqual(M.heatNote(d), "CPU 55°C, throttles at 100°C · never throttled · NVMe 40°C")
+  const cpuLeads = M.derive(sample({ temp: { cpu: 83, cpuLimit: 100, nvme: 40 }, gpu: GPU }))
+  assert.strictEqual(M.heatNote(cpuLeads), "throttles at 100°C · never throttled · GPU 62°C · NVMe 40°C")
 })
 
 test("past throttling is remembered", () => {
