@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "auxxed.sysload",
+  "name": "System Load",
+  "version": "1.0.0",
+  "author": "Auxxed",
+  "license": "MIT",
+  "description": "How hard your machine is working, in one dial: CPU, GPU, memory, video memory, disk and heat, which one is leading, which programs are behind it and, in plain words, whether it is busy or actually struggling.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "System Load",
+    "description": "One small dial for CPU, GPU, memory, video memory, disk and heat, showing whichever is nearest its limit. It fills with the accent colour when the machine is busy and turns urgent only when something is stalling: thermal throttling, memory or disk stalls, video memory full. Click for the meters, the last three minutes and the programs behind it; right-click for btop. Settings (in the panel, S): style, showValue, alerts; interval and idleInterval in shell.json.",
+    "category": "System",
+    "aliases": [
+      "sysload",
+      "system-load",
+      "strain",
+      "cpu",
+      "gpu",
+      "load"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "style": "arc",
+      "showValue": false,
+      "alerts": true,
+      "interval": 2,
+      "idleInterval": 4
+    },
+    "schema": [
+      {
+        "key": "style",
+        "type": "string",
+        "label": "Gauge style",
+        "description": "arc for a 270-degree dial, bar for a flat fill"
+      },
+      {
+        "key": "showValue",
+        "type": "boolean",
+        "label": "Show the number",
+        "description": "The strain as a percentage next to the gauge (horizontal bars)"
+      },
+      {
+        "key": "alerts",
+        "type": "boolean",
+        "label": "Alerts",
+        "description": "Notify when the CPU throttles, the GPU overheats, or memory or video memory runs out"
+      },
+      {
+        "key": "interval",
+        "type": "number",
+        "label": "Sample interval (open)",
+        "description": "Seconds between samples while the panel is open (1-10)"
+      },
+      {
+        "key": "idleInterval",
+        "type": "number",
+        "label": "Sample interval (closed)",
+        "description": "Seconds between samples while only the gauge is visible (2-30)"
+      }
+    ]
+  }
+}
