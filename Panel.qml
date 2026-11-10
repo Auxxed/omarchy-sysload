@@ -40,7 +40,7 @@ Panel {
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string version: service && service.manifest && service.manifest.version
-    ? String(service.manifest.version) : "1.0.0"
+    ? String(service.manifest.version) : "1.0.1"
 
   // -------------------------------------------------------------- settings
 
@@ -210,6 +210,9 @@ Panel {
           cpuTemp: d.temp,
           gpuTemp: d.gpuTemp,
           throttling: d.flags.cpuThrottling === true,
+          // Programs are only looked up while a panel is open or the machine
+          // is flat out; without that an empty list is "not measured".
+          busiestMeasured: d.topReady === true,
           busiest: (d.top.cpu || []).slice(0, 3).map(function(r) { return { name: r.name, cpu: Math.round(r.cpu) } })
         })
       }

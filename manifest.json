@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "auxxed.sysload",
   "name": "System Load",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Auxxed",
   "license": "MIT",
   "description": "How hard your machine is working, in one dial: CPU, GPU, memory, video memory, disk and heat, which one is leading, which programs are behind it and, in plain words, whether it is busy or actually struggling.",

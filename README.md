@@ -75,7 +75,9 @@ before it repeats.
 
 `omarchy-shell sysload open|close|toggle|refresh` work from scripts and
 bindings, and `omarchy-shell sysload status` prints what the dial shows as
-JSON.
+JSON. Its `busiest` list is only filled while the programs are being looked
+up (a panel open, or the machine flat out); `busiestMeasured` says whether
+an empty list means "nothing is busy" or "not looked up".
 
 ## Settings
 
@@ -101,8 +103,8 @@ One sampler for the whole shell, however many monitors: `bin/sampler.py`,
 started once by the plugin's service and kept running. Each sample is one
 line on its stdin and one JSON line back, so nothing is forked per tick.
 
-- A bar-only sample is about 2 ms of CPU; with the panel open, the process
-  walk makes it about 10 ms.
+- A bar-only sample is about 1.5 ms of CPU (half of it the NVIDIA library);
+  with the panel open, the process walk makes it about 6 ms.
 - The process tables are only gathered while the panel is open, and every
   other tick while the machine is busy (so the tooltip can say who).
 - NVIDIA is read through `libnvidia-ml` in about a millisecond, not by
