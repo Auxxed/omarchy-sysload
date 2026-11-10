@@ -139,7 +139,7 @@ Item {
     if (!s || typeof s !== "object" || s.ok !== true) return
     var now = Date.now()
     var next = Model.derive(s)
-    if (next.detail) lastDetail = { at: now, detail: true, top: next.top, why: next.why }
+    if (next.detail) lastDetail = { at: now, detail: true, top: next.top, topReady: next.topReady, why: next.why }
     d = Model.merge(next, lastDetail, now)
     sampledAt = now
     history = Model.pushHistory(history, d, now)

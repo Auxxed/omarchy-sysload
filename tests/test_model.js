@@ -198,4 +198,20 @@ test("formatting", () => {
   assert.strictEqual(M.plain("x".repeat(10), 5), "xxxx…")
 })
 
+test("an empty program list says whether it was measured at all", () => {
+  // The cheap sample walks no processes: nothing is known about programs.
+  assert.strictEqual(M.derive(sample()).topReady, false)
+  // The first detailed sample has no window for per-program CPU yet.
+  assert.strictEqual(M.derive(sample({ detail: true, topReady: false, top: { cpu: [], mem: [], vram: [] } })).topReady, false)
+  const full = M.derive(sample({ detail: true, topReady: true, top: { cpu: [], mem: [], vram: [] } }))
+  assert.strictEqual(full.topReady, true, "measured, and nothing was busy")
+  // A sampler that claims a list without having walked is not believed.
+  assert.strictEqual(M.derive(sample({ detail: false, topReady: true })).topReady, false)
+  // Carried over to the cheap samples that follow, then dropped with the list.
+  const last = { at: 0, detail: true, top: full.top, topReady: full.topReady, why: null }
+  assert.strictEqual(M.merge(M.derive(sample()), last, 5000).topReady, true)
+  assert.strictEqual(M.merge(M.derive(sample()), last, 30000).topReady, false)
+  assert.strictEqual(M.empty().topReady, false)
+})
+
 console.log(passed + " passed")

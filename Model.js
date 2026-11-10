@@ -103,7 +103,7 @@ function derive(s) {
     netRx: 0, netTx: 0, diskRead: 0, diskWrite: 0,
     psi: {}, flags: {}, scores: {}, strain: 0, driver: "cpu", driverLabel: "CPU",
     heatSource: "CPU", stalled: false,
-    top: { cpu: [], mem: [], vram: [] }, detail: false, why: null
+    top: { cpu: [], mem: [], vram: [] }, topReady: false, detail: false, why: null
   }
   if (!s || s.ok !== true) return d
   d.ok = true
@@ -204,6 +204,10 @@ function derive(s) {
   }
 
   d.detail = s.detail === true
+  // The program lists come from a walk over every process, which only a
+  // detailed sample does, and per-program CPU needs two of them. Until
+  // then an empty list means "not measured", not "nothing is busy".
+  d.topReady = d.detail && s.topReady === true
   if (s.top && typeof s.top === "object") {
     d.top = { cpu: cleanRows(s.top.cpu), mem: cleanRows(s.top.mem), vram: cleanRows(s.top.vram) }
   }
@@ -252,6 +256,7 @@ function merge(d, last, nowMs) {
   if (d.detail || !last || !last.detail) return d
   if (nowMs - last.at > 20000) return d
   d.top = last.top
+  d.topReady = last.topReady === true
   if (!d.why || !d.why.warn) d.why = last.why
   return d
 }
