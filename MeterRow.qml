@@ -65,7 +65,7 @@ Item {
       height: parent.height
       radius: parent.radius
       color: root.barColor
-      Behavior on width { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+      Behavior on width { NumberAnimation { duration: Style.duration(260); easing.type: Easing.OutCubic } }
     }
   }
 

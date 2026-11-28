@@ -36,7 +36,7 @@ Item {
     if (on) {
       // Per-process CPU needs two readings: one now, one a moment later,
       // so the program list fills in without waiting a whole interval.
-      Qt.callLater(request)
+      Qt.callLater(function() { if (root && !root.stopping) root.request() })
       primeTimer.restart()
     }
   }
@@ -44,7 +44,7 @@ Item {
   Timer {
     id: primeTimer
     interval: 700
-    onTriggered: root.request()
+    onTriggered: if (root && !root.stopping) root.request()
   }
 
   property var d: Model.empty()
@@ -62,6 +62,7 @@ Item {
 
   // ---------------------------------------------------------------- sampler
 
+  property bool stopping: false
   property string buf: ""
   property bool waiting: false
   property double askedAt: 0
@@ -75,6 +76,7 @@ Item {
     stdout: SplitParser {
       splitMarker: ""
       onRead: function(chunk) {
+        if (!root || root.stopping) return
         // Our own helper, but still bounded: one sample is a few kB.
         if (root.buf.length + chunk.length > root.maxLine) {
           root.buf = ""
@@ -92,9 +94,10 @@ Item {
       }
     }
     onRunningChanged: {
-      if (running) return
+      if (!root || running) return
       root.buf = ""
       root.waiting = false
+      if (root.stopping) return
       root.failures++
       // 2 s, 4 s, 8 s ... up to a minute; a healthy minute resets it.
       restartTimer.interval = Math.min(60000, 2000 * Math.pow(2, Math.min(5, root.failures - 1)))
@@ -104,18 +107,18 @@ Item {
 
   Timer {
     id: restartTimer
-    onTriggered: sampler.running = true
+    onTriggered: if (root && !root.stopping) sampler.running = true
   }
 
   Timer {
     id: healthyTimer
     interval: 60000
     running: sampler.running
-    onTriggered: root.failures = 0
+    onTriggered: if (root) root.failures = 0
   }
 
   function request() {
-    if (!sampler.running) return
+    if (stopping || !sampler.running) return
     var now = Date.now()
     // One request in flight; a wedged one is given up after 10 s.
     if (waiting && now - askedAt < 10000) return
@@ -147,10 +150,11 @@ Item {
   }
 
   Timer {
+    id: pollTimer
     interval: root.watching ? root.openInterval : root.idleInterval
     running: sampler.running
     repeat: true
-    onTriggered: root.request()
+    onTriggered: if (root && !root.stopping) root.request()
   }
 
   // ---------------------------------------------------------------- alerts
@@ -178,16 +182,22 @@ Item {
   Component.onCompleted: {
     sampler.running = true
     // The first request waits a moment so every rate has a real window.
-    Qt.callLater(function() { firstTimer.start() })
+    Qt.callLater(function() { if (root && !root.stopping) firstTimer.start() })
   }
 
   Timer {
     id: firstTimer
     interval: 1200
-    onTriggered: root.request()
+    onTriggered: if (root && !root.stopping) root.request()
   }
 
   Component.onDestruction: {
+    stopping = true
+    primeTimer.stop()
+    restartTimer.stop()
+    healthyTimer.stop()
+    pollTimer.stop()
+    firstTimer.stop()
     if (sampler.running) sampler.signal(15)
   }
 }

@@ -759,7 +759,10 @@ class Sampler:
             rest = raw[rp + 2:].split()
             if lp < 0 or len(rest) < 13:
                 continue
-            t = int(rest[11]) + int(rest[12])
+            try:
+                t = int(rest[11]) + int(rest[12])
+            except ValueError:
+                continue
             ticks[tid] = t
             if window and MIN_WINDOW <= window <= MAX_WINDOW and tid in prev and t >= prev[tid]:
                 if SHADER_THREAD.search(raw[lp + 1:rp].decode("utf-8", "replace")):

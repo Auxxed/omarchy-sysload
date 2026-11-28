@@ -33,7 +33,7 @@ Item {
   // noise.
   property real displayValue: 0
   Behavior on displayValue {
-    NumberAnimation { duration: 600; easing.type: Easing.OutCubic }
+    NumberAnimation { duration: Style.duration(280); easing.type: Easing.OutCubic }
   }
   onValueChanged: displayValue = value
   Component.onCompleted: displayValue = value

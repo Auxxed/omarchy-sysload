@@ -161,7 +161,7 @@ Panel {
       settingsOpen = false
       tickNow = Date.now()
       if (panelFlick) panelFlick.contentY = 0
-      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+      Qt.callLater(function() { if (root && root.opened && keyCatcher) keyCatcher.forceActiveFocus() })
     }
   }
   Component.onCompleted: {
@@ -180,8 +180,8 @@ Panel {
     ignoreUnknownSignals: true
     // Deferred so a leader leaving during shell teardown never builds a new
     // IpcHandler mid-destruction.
-    function onOwnerChanged() { Qt.callLater(root.claim) }
-    function onSampledAtChanged() { if (root.opened) root.tickNow = root.service.sampledAt }
+    function onOwnerChanged() { Qt.callLater(function() { if (root) root.claim() }) }
+    function onSampledAtChanged() { if (root && root.opened && root.service) root.tickNow = root.service.sampledAt }
   }
 
   Loader {

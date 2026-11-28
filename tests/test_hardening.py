@@ -203,6 +203,20 @@ class Hardening(unittest.TestCase):
             self.assertLess(path.stat().st_size, 512 * 1024, path.name)
             self.assertNotEqual(path.suffix, ".pyc", path.name)
 
+    def test_no_bare_color_or_duration_literals(self):
+        bare_color = []
+        bare_duration = []
+        for path in sources(".qml"):
+            text = path.read_text()
+            for n, line in enumerate(text.splitlines(), 1):
+                code = line.split("//", 1)[0]
+                if re.search(r"(?<![\w.])Color\.[a-z]", code):
+                    bare_color.append(f"{path.relative_to(ROOT)}:{n}")
+                if re.search(r"\bduration\s*:\s*\d+\b", code):
+                    bare_duration.append(f"{path.relative_to(ROOT)}:{n}")
+        self.assertEqual(bare_color, [], "qualify Color.* with Commons.Color.* for Qt 6.12")
+        self.assertEqual(bare_duration, [], "wrap animation durations in Style.duration(...)")
+
 
 if __name__ == "__main__":
     unittest.main()
