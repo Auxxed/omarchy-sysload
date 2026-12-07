@@ -20,7 +20,9 @@ installed. No network, no privileges, no files written.
 """
 
 import ctypes
+import heapq
 import json
+import math
 import os
 import re
 import stat
@@ -90,22 +92,38 @@ def listdir(path):
 # Controls, bidi overrides and markup characters never leave this process:
 # names end up in the bar tooltip, which the shell renders itself.
 UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>&]")
+_SPACES = re.compile(r"\s+")
+_SPLIT_SLASH = re.compile(r"[\\/]")
+_EXE_END = re.compile(r"(?i)\.exe$")
+_SHIP_END = re.compile(r"(?i)[-_](?:win64|win32|x64)?[-_]?shipping$")
+_UNDER = re.compile(r"_+")
+_DRIVE_RE = re.compile(r"[a-z]:")
+_UPPER_RE = re.compile(r"[A-Z]")
+_PY3_RE = re.compile(r"python3\.\d+")
+_GPU_NV = re.compile(r"(?i)^(nvidia\s+)?(geforce\s+)?")
+_GPU_AMD = re.compile(r"(?i)^(amd\s+)?(radeon\s+)?(?=rx|pro|vii)")
+_GPU_LHR = re.compile(r"(?i)\s+lite hash rate$")
+_CPU_RE = re.compile(r"cpu\d+")
+_DISK_RE = re.compile(r"nvme\d+n\d+|sd[a-z]+|vd[a-z]+|xvd[a-z]+|mmcblk\d+")
+_PSI_RE = re.compile(r"avg10=([0-9.]+)")
+_TEMP_LABEL_RE = re.compile(r"(temp\d+)_label")
+_CARD_RE = re.compile(r"card\d+")
 
 
 def clean(text, limit=NAME_MAX):
     text = UNSAFE.sub("", str(text or ""))
-    text = re.sub(r"\s+", " ", text).strip()
+    text = _SPACES.sub(" ", text).strip()
     return text[:limit].rstrip()
 
 
 def finite(v, digits=2):
-    if v is None:
+    if v is None or isinstance(v, bool):
         return None
     try:
         v = float(v)
     except (TypeError, ValueError):
         return None
-    if v != v or v in (float("inf"), float("-inf")):
+    if not math.isfinite(v):
         return None
     return round(v, digits)
 
@@ -136,9 +154,9 @@ SCRIPT_FILE = re.compile(r"[\w.+-]+\.(?:py|js|mjs|cjs|ts|sh|pl|rb)")
 
 
 def pretty_stem(filename):
-    stem = re.sub(r"(?i)\.exe$", "", filename)
-    stem = re.sub(r"(?i)[-_](?:win64|win32|x64)?[-_]?shipping$", "", stem)
-    stem = re.sub(r"[_]+", " ", stem).strip()
+    stem = _EXE_END.sub("", filename)
+    stem = _SHIP_END.sub("", stem)
+    stem = _UNDER.sub(" ", stem).strip()
     if stem and stem == stem.lower():
         stem = stem[0].upper() + stem[1:]
     return clean(stem)
@@ -149,7 +167,7 @@ def exe_title(argv0):
     like a title wins (.../Borderlands 4/OakGame/Binaries/Win64/Borderlands4.exe
     is Borderlands 4); else the file name. Only that one name is kept, never
     the path."""
-    parts = [p for p in re.split(r"[\\/]", argv0 or "") if p]
+    parts = [p for p in _SPLIT_SLASH.split(argv0 or "") if p]
     if not parts or not parts[-1].lower().endswith(".exe") or len(parts[-1]) <= 4:
         return ""
     stem = parts[-1][:-4].lower()
@@ -160,11 +178,11 @@ def exe_title(argv0):
         child = folders[i + 1].lower() if i + 1 < len(folders) else ""
         if child == "binaries":
             continue  # Unreal: <Title>/<Project>/Binaries/Win64, and the project is a code name
-        if (low in GENERIC_DIRS or re.fullmatch(r"[a-z]:", low) or len(folder) < 3 or len(folder) > 60
+        if (low in GENERIC_DIRS or _DRIVE_RE.fullmatch(low) or len(folder) < 3 or len(folder) > 60
                 or low.startswith(".")):
             continue
-        if " " in folder or re.search(r"[A-Z]", folder):
-            return clean(re.sub(r"[_]+", " ", folder))
+        if " " in folder or _UPPER_RE.search(folder):
+            return clean(_UNDER.sub(" ", folder))
         if stem.startswith(low) or low.startswith(stem):
             continue  # sp26\sp26-cod.exe: the folder is just the program's own
         break
@@ -176,14 +194,14 @@ def describe(comm, argv, kthread):
     if kthread:
         return clean(comm.split("/")[0]) or "kernel", False
     argv0 = argv[0] if argv else ""
-    base0 = re.split(r"[\\/]", argv0)[-1] if argv0 else ""
+    base0 = _SPLIT_SLASH.split(argv0)[-1] if argv0 else ""
     if base0.lower().endswith(".exe"):
         if base0.lower() in WINE_PARTS:
             return clean(base0.lower()), False
         title = exe_title(argv0)
         if title:
             return title, True
-    if comm in SCRIPT_HOSTS or re.fullmatch(r"python3\.\d+", comm):
+    if comm in SCRIPT_HOSTS or _PY3_RE.fullmatch(comm):
         args = argv[1:6]
         for i, arg in enumerate(args):
             if arg in ("-c", "-e"):
@@ -397,9 +415,9 @@ class Nvml:
 
 
 def short_gpu_name(name):
-    name = re.sub(r"(?i)^(nvidia\s+)?(geforce\s+)?", "", name or "")
-    name = re.sub(r"(?i)^(amd\s+)?(radeon\s+)?(?=rx|pro|vii)", "", name)
-    name = re.sub(r"(?i)\s+lite hash rate$", "", name)
+    name = _GPU_NV.sub("", name or "")
+    name = _GPU_AMD.sub("", name)
+    name = _GPU_LHR.sub("", name)
     return clean(name, 32)
 
 
@@ -426,41 +444,58 @@ class Sampler:
         self.gpu_dev = None
         self.gpu_at = -1e9
         self.netdev = {}
+        self._clean_comm = {}
+        self._stat_path = os.path.join(self.proc, "stat")
+        self._meminfo_path = os.path.join(self.proc, "meminfo")
+        self._loadavg_path = os.path.join(self.proc, "loadavg")
+        self._uptime_path = os.path.join(self.proc, "uptime")
+        self._netdev_path = os.path.join(self.proc, "net", "dev")
+        self._diskstats_path = os.path.join(self.proc, "diskstats")
+        self._psi_paths = tuple((os.path.join(self.proc, "pressure", r), k)
+                                for r, k in (("cpu", "cpu"), ("memory", "mem"), ("io", "io")))
         cpu_root = os.path.join(self.sys, "devices", "system", "cpu")
-        self.cpu_dirs = sorted(os.path.join(cpu_root, d) for d in listdir(cpu_root) if re.fullmatch(r"cpu\d+", d))
+        self.cpu_dirs = sorted(os.path.join(cpu_root, d) for d in listdir(cpu_root) if _CPU_RE.fullmatch(d))
+        self._cur_freq_paths = tuple(os.path.join(d, "cpufreq", "scaling_cur_freq") for d in self.cpu_dirs)
+        self._max_freq_paths = tuple(os.path.join(d, "cpufreq", "cpuinfo_max_freq") for d in self.cpu_dirs)
+        self._core_thr_paths = tuple(os.path.join(d, "thermal_throttle", "core_throttle_count") for d in self.cpu_dirs)
+        self._pkg_thr_paths = tuple(os.path.join(d, "thermal_throttle", "package_throttle_count") for d in self.cpu_dirs)
+        self._max_mhz = None
 
     # ---- whole-machine counters
 
     def read_stat(self):
         out = {"total": None, "idle": None, "cores": 0, "running": 0, "blocked": 0}
-        for line in (read_text(os.path.join(self.proc, "stat")) or "").splitlines():
+        for line in (read_text(self._stat_path) or "").splitlines():
             f = line.split()
             if not f:
                 continue
-            if f[0] == "cpu":
+            head = f[0]
+            if head == "cpu":
                 nums = [int(x) for x in f[1:9] if x.isdigit()]
-                # guest time is already inside user/nice; counting it again
-                # would make a VM host look busier than it is.
-                out["total"] = sum(nums)
-                # iowait is idle: a CPU waiting on the disk is not working,
-                # and counting it as busy makes a disk-bound machine look
-                # compute-bound.
-                out["idle"] = nums[3] + (nums[4] if len(nums) > 4 else 0)
-            elif re.fullmatch(r"cpu\d+", f[0]):
+                if len(nums) >= 4:
+                    # guest time is already inside user/nice; counting it again
+                    # would make a VM host look busier than it is.
+                    out["total"] = sum(nums)
+                    # iowait is idle: a CPU waiting on the disk is not working,
+                    # and counting it as busy makes a disk-bound machine look
+                    # compute-bound.
+                    out["idle"] = nums[3] + (nums[4] if len(nums) > 4 else 0)
+            elif head.startswith("cpu") and head[3:].isdigit():
                 out["cores"] += 1
-            elif f[0] == "procs_running" and len(f) > 1:
+            elif head == "procs_running" and len(f) > 1 and f[1].isdigit():
                 out["running"] = int(f[1])
-            elif f[0] == "procs_blocked" and len(f) > 1:
+            elif head == "procs_blocked" and len(f) > 1 and f[1].isdigit():
                 out["blocked"] = int(f[1])
         return out
 
     def read_meminfo(self):
         mem = {}
-        for line in (read_text(os.path.join(self.proc, "meminfo")) or "").splitlines():
+        for line in (read_text(self._meminfo_path) or "").splitlines():
             key, _, rest = line.partition(":")
-            parts = rest.split()
-            if parts and parts[0].isdigit():
-                mem[key] = int(parts[0]) * 1024
+            if key in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                parts = rest.split()
+                if parts and parts[0].isdigit():
+                    mem[key] = int(parts[0]) * 1024
         return {
             "total": mem.get("MemTotal"), "available": mem.get("MemAvailable"),
             "swapTotal": mem.get("SwapTotal"), "swapFree": mem.get("SwapFree"),
@@ -468,20 +503,21 @@ class Sampler:
 
     def read_psi(self):
         out = {}
-        for res, key in (("cpu", "cpu"), ("memory", "mem"), ("io", "io")):
-            for line in (read_text(os.path.join(self.proc, "pressure", res), 4096) or "").splitlines():
+        for path, key in self._psi_paths:
+            for line in (read_text(path, 4096) or "").splitlines():
                 kind, _, rest = line.partition(" ")
-                m = re.search(r"avg10=([0-9.]+)", rest)
-                if m and kind in ("some", "full"):
-                    out[key + kind.capitalize()] = finite(m.group(1))
+                if kind in ("some", "full"):
+                    m = _PSI_RE.search(rest)
+                    if m:
+                        out[key + kind.capitalize()] = finite(m.group(1))
         return out
 
     def read_load(self):
-        f = (read_text(os.path.join(self.proc, "loadavg"), 256) or "").split()
+        f = (read_text(self._loadavg_path, 256) or "").split()
         return [finite(x) for x in f[:3]] if len(f) >= 3 else [None, None, None]
 
     def read_uptime(self):
-        f = (read_text(os.path.join(self.proc, "uptime"), 256) or "").split()
+        f = (read_text(self._uptime_path, 256) or "").split()
         return finite(f[0], 0) if f else None
 
     def physical(self, iface, now):
@@ -496,51 +532,60 @@ class Sampler:
 
     def read_net(self, now):
         rx = tx = 0
-        for line in (read_text(os.path.join(self.proc, "net", "dev")) or "").splitlines()[2:]:
+        for line in (read_text(self._netdev_path) or "").splitlines()[2:]:
             name, _, rest = line.partition(":")
             name = name.strip()
             f = rest.split()
             if len(f) < 9 or not self.physical(name, now):
                 continue
-            rx += int(f[0])
-            tx += int(f[8])
+            if f[0].isdigit() and f[8].isdigit():
+                rx += int(f[0])
+                tx += int(f[8])
         return rx, tx
 
     def read_disk(self):
         rd = wr = 0
-        for line in (read_text(os.path.join(self.proc, "diskstats")) or "").splitlines():
+        for line in (read_text(self._diskstats_path) or "").splitlines():
             f = line.split()
             # Whole disks only: partitions and dm-* restate their parent's I/O.
-            if len(f) < 14 or not re.fullmatch(r"nvme\d+n\d+|sd[a-z]+|vd[a-z]+|xvd[a-z]+|mmcblk\d+", f[2]):
+            if len(f) < 14 or not _DISK_RE.fullmatch(f[2]):
                 continue
-            rd += int(f[5]) * 512
-            wr += int(f[9]) * 512
+            if f[5].isdigit() and f[9].isdigit():
+                rd += int(f[5]) * 512
+                wr += int(f[9]) * 512
         return rd, wr
 
     def read_clocks(self):
-        cur, top = [], 0
-        for d in self.cpu_dirs:
-            v = read_int(os.path.join(d, "cpufreq", "scaling_cur_freq"))
+        cur_sum = cur_n = 0
+        for p in self._cur_freq_paths:
+            v = read_int(p)
             if v:
-                cur.append(v)
-            m = read_int(os.path.join(d, "cpufreq", "cpuinfo_max_freq"))
-            if m and m > top:
-                top = m
-        return (sum(cur) / len(cur) / 1000.0 if cur else None), (top / 1000.0 if top else None)
+                cur_sum += v
+                cur_n += 1
+        if self._max_mhz is None and self._max_freq_paths:
+            top = 0
+            for p in self._max_freq_paths:
+                m = read_int(p)
+                if m and m > top:
+                    top = m
+            if top:
+                self._max_mhz = top / 1000.0
+        return (cur_sum / cur_n / 1000.0 if cur_n else None), self._max_mhz
 
     def read_throttle(self):
         """Thermal throttle events since boot, from the kernel's own counters.
         None where the CPU has none (AMD)."""
         total, package, seen = 0, 0, False
-        for d in self.cpu_dirs:
-            core = read_int(os.path.join(d, "thermal_throttle", "core_throttle_count"))
+        for cp, pp in zip(self._core_thr_paths, self._pkg_thr_paths):
+            core = read_int(cp)
             if core is not None:
                 seen = True
                 total += core
-            pkg = read_int(os.path.join(d, "thermal_throttle", "package_throttle_count"))
+            pkg = read_int(pp)
             if pkg is not None:
                 seen = True
-                package = max(package, pkg)
+                if pkg > package:
+                    package = pkg
         return total + package if seen else None
 
     # ---- heat
@@ -672,11 +717,16 @@ class Sampler:
         prev_t, prev = self.proc_prev if self.proc_prev else (None, {})
         window = (now - prev_t) if prev_t is not None else None
         usable = window is not None and MIN_WINDOW <= window <= MAX_WINDOW
-        ticks, rows = {}, []
-        for name in listdir(self.proc):
-            if not name.isdigit():
+        inv_hz_win = (100.0 / (self.hz * window)) if usable else 0.0
+        proc = self.proc
+        page = self.page
+        names = self.names
+        clean_comm = self._clean_comm
+        ticks, groups, live = {}, {}, set()
+        for entry in listdir(proc):
+            if not entry.isdigit():
                 continue
-            raw = read_bytes(os.path.join(self.proc, name, "stat"), 4096)
+            raw = read_bytes(f"{proc}/{entry}/stat", 4096)
             if not raw:
                 continue
             lp, rp = raw.find(b"("), raw.rfind(b")")
@@ -685,63 +735,63 @@ class Sampler:
             rest = raw[rp + 2:].split()
             if len(rest) < 22:
                 continue
-            pid = int(name)
+            pid = int(entry)
             try:
                 key = (pid, int(rest[19]))
                 t = int(rest[11]) + int(rest[12])
-                rss = int(rest[21]) * self.page
+                rss = int(rest[21]) * page
                 ppid = int(rest[1])
             except ValueError:
                 continue
             ticks[key] = t
-            cpu = 0.0
-            if usable and key in prev and t >= prev[key]:
-                cpu = (t - prev[key]) / self.hz / window * 100.0
-            comm = raw[lp + 1:rp].decode("utf-8", "replace")
-            rows.append({"key": key, "pid": pid, "comm": comm, "kthread": ppid == 2 or pid == 2,
-                         "cpu": cpu, "rss": rss, "vram": vram.get(pid, 0)})
-        self.proc_prev = (now, ticks)
-
-        # cmdline only for the processes that can make a list: it costs a
-        # read each, and names for the other few hundred change nothing.
-        live = set()
-        for r in rows:
-            live.add(r["key"])
-            if r["key"] in self.names:
-                continue
-            if r["cpu"] >= 0.5 or r["rss"] >= 64 << 20 or r["vram"] > 0 or r["kthread"]:
-                argv = []
-                if not r["kthread"]:
-                    raw = read_bytes(os.path.join(self.proc, str(r["pid"]), "cmdline"), 8192) or b""
-                    argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0")[:8]]
-                self.names[r["key"]] = describe(r["comm"], argv, r["kthread"])
-        for key in list(self.names):
-            if key not in live:
-                del self.names[key]
-
-        groups = {}
-        for r in rows:
-            name, game = self.names.get(r["key"], (clean(r["comm"]) or "?", False))
+            live.add(key)
+            prev_ticks = prev.get(key)
+            cpu = (t - prev_ticks) * inv_hz_win if (usable and prev_ticks is not None and t >= prev_ticks) else 0.0
+            pvram = vram.get(pid, 0)
+            kthread = ppid == 2 or pid == 2
+            ng = names.get(key)
+            if ng is None:
+                comm_b = raw[lp + 1:rp]
+                if cpu >= 0.5 or rss >= 64 << 20 or pvram > 0 or kthread:
+                    comm = comm_b.decode("utf-8", "replace")
+                    argv = []
+                    if not kthread:
+                        craw = read_bytes(os.path.join(proc, entry, "cmdline"), 8192) or b""
+                        argv = [a.decode("utf-8", "replace") for a in craw.split(b"\0")[:8]]
+                    ng = names[key] = describe(comm, argv, kthread)
+                else:
+                    cn = clean_comm.get(comm_b)
+                    if cn is None:
+                        cn = clean(comm_b.decode("utf-8", "replace")) or "?"
+                        if len(clean_comm) < 2048:
+                            clean_comm[comm_b] = cn
+                    ng = (cn, False)
+            name, game = ng
             g = groups.get(name)
             if g is None:
-                g = groups[name] = {"name": name, "pid": r["pid"], "n": 0, "cpu": 0.0, "rss": 0, "vram": 0,
+                g = groups[name] = {"name": name, "pid": pid, "n": 0, "cpu": 0.0, "rss": 0, "vram": 0,
                                     "game": False, "_lead": -1.0}
             g["n"] += 1
-            g["cpu"] += r["cpu"]
-            g["rss"] += r["rss"]
-            g["vram"] += r["vram"]
-            g["game"] = g["game"] or game
-            weight = r["cpu"] * 1e12 + r["rss"]
+            g["cpu"] += cpu
+            g["rss"] += rss
+            g["vram"] += pvram
+            if game:
+                g["game"] = True
+            weight = cpu * 1e12 + rss
             if weight > g["_lead"]:
-                g["_lead"], g["pid"] = weight, r["pid"]
+                g["_lead"], g["pid"] = weight, pid
+        self.proc_prev = (now, ticks)
+        for key in list(names):
+            if key not in live:
+                del names[key]
+
         out = list(groups.values())
         for g in out:
             del g["_lead"]
             g["cpu"] = round(g["cpu"], 1)
 
         def best(field, floor):
-            ranked = sorted((g for g in out if g[field] > floor), key=lambda g: g[field], reverse=True)
-            return ranked[:TOP_N]
+            return heapq.nlargest(TOP_N, (g for g in out if g[field] > floor), key=lambda g: g[field])
 
         return {"cpu": best("cpu", 0.1) if usable else [], "mem": best("rss", 0), "vram": best("vram", 0)}, usable
 
@@ -852,7 +902,7 @@ def flags(s):
     avail = mem.get("available")
     total = mem.get("total")
     mem_low = bool(total and avail is not None and avail / total < 0.03)
-    vram_full = bool(gpu.get("memTotal") and gpu.get("memUsed", 0) / gpu["memTotal"] >= 0.95)
+    vram_full = bool(gpu.get("memTotal") and (gpu.get("memUsed") or 0) / gpu["memTotal"] >= 0.95)
     return {
         "cpuThrottling": bool(s["cpu"].get("throttling")),
         "gpuThermal": gpu.get("throttle") == "thermal",
