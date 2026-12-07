@@ -1,4 +1,19 @@
-# System Load
+# System Load (for Linux & Omarchy)
+
+**One intelligent system-strain dial covering CPU, GPU, VRAM, RAM, Disk, and Linux PSI — separating "working hard" from "actually struggling" on any Linux desktop via CLI/Waybar or the Omarchy bar.**
+
+### Key Use Cases
+- **Gaming & Workstation Strain Monitor** — Combines CPU, NVIDIA/GPU utilization, VRAM pressure (95%+ alerts), memory/disk PSI stalls, and thermal throttling into one clear readout.
+- **Plain-English Bottleneck Diagnosis** — Tells you *why* the machine is loaded (e.g., shader compile vs. thermal throttle vs. memory swap stall) and highlights the top offending processes.
+- **Standalone Linux / Waybar CLI** — Query live metrics on **any Linux desktop** with pure Python stdlib (`bin/sysload-cli --waybar` / `--json` / `--detail`).
+
+```bash
+./bin/sysload-cli                   # plain-English mood + CPU/GPU/RAM summary
+./bin/sysload-cli --waybar          # Waybar JSON {text, tooltip, class}
+./bin/sysload-cli --json --detail   # full telemetry JSON including top processes
+```
+
+---
 
 How hard your machine is working, in one dial. Hover it for the summary,
 click it for the meters, the last three minutes and the programs behind it,

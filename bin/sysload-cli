@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -I
+"""Standalone Linux CLI & Waybar module for System Load (CPU, GPU, VRAM, RAM, Disk, PSI).
+
+Usage:
+  sysload-cli [--status | --detail | --json | --waybar]
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+BIN_DIR = os.path.dirname(os.path.abspath(__file__))
+SAMPLER = os.path.join(BIN_DIR, "sampler.py")
+
+
+def sample(detail: bool = False) -> tuple[int, dict]:
+    cmd = ["/usr/bin/python3", "-I", SAMPLER, "--once"]
+    if detail:
+        cmd.append("--detail")
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+    try:
+        return res.returncode, json.loads(res.stdout)
+    except ValueError:
+        return res.returncode or 1, {"ok": False, "error": res.stderr.strip() or "sampler failed"}
+
+
+def peak_pct(s: dict) -> tuple[str, int]:
+    candidates = []
+    cpu = s.get("cpu") or {}
+    if isinstance(cpu.get("pct"), (int, float)):
+        candidates.append(("CPU", int(round(cpu["pct"]))))
+    gpu = s.get("gpu") or {}
+    if isinstance(gpu.get("util"), (int, float)):
+        candidates.append(("GPU", int(round(gpu["util"]))))
+    if gpu.get("memTotal"):
+        candidates.append(("VRAM", int(round(100 * (gpu.get("memUsed") or 0) / gpu["memTotal"]))))
+    mem = s.get("mem") or {}
+    if mem.get("total") and mem.get("available") is not None:
+        candidates.append(("RAM", int(round(100 * (mem["total"] - mem["available"]) / mem["total"]))))
+    if not candidates:
+        return ("Load", 0)
+    return max(candidates, key=lambda x: x[1])
+
+
+def main(argv: list[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    detail = "--detail" in argv
+    rc, data = sample(detail=detail)
+    if "--json" in argv:
+        print(json.dumps(data, indent=2))
+        return rc
+    if not data or data.get("ok") is False:
+        print(json.dumps({"text": "Load --", "tooltip": "Sampler unavailable", "class": "idle"}) if "--waybar" in argv else "Sampler failed")
+        return 1
+    label, pct = peak_pct(data)
+    stuck = data.get("stuck") or {}
+    struggling = any(stuck.values()) if isinstance(stuck, dict) else False
+    cpu_pct = int(round((data.get("cpu") or {}).get("pct") or 0))
+    gpu_pct = (data.get("gpu") or {}).get("util")
+    mem = data.get("mem") or {}
+    ram_pct = int(round(100 * (mem["total"] - mem["available"]) / mem["total"])) if mem.get("total") and mem.get("available") is not None else 0
+    if "--waybar" in argv:
+        tips = [f"CPU: {cpu_pct}%", f"RAM: {ram_pct}%"]
+        if isinstance(gpu_pct, (int, float)):
+            tips.append(f"GPU: {int(round(gpu_pct))}%")
+        if struggling:
+            tips.append("Struggling: " + ", ".join(k for k, v in stuck.items() if v))
+        cls = "critical" if struggling else ("busy" if pct >= 80 else "normal")
+        print(json.dumps({"text": f"{label} {pct}%", "tooltip": "\n".join(tips), "class": cls}, separators=(",", ":")))
+        return 0
+    mood = "Struggling" if struggling else ("Flat out" if pct >= 80 else "Normal")
+    gpu_s = f"  GPU {int(round(gpu_pct))}%" if isinstance(gpu_pct, (int, float)) else ""
+    print(f"{mood} ({label} {pct}%) — CPU {cpu_pct}%{gpu_s}  RAM {ram_pct}%")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
