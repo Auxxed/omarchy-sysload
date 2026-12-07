@@ -254,7 +254,8 @@ function metaLine(d) {
 // seconds after the panel closes, so the tooltip can still say who.
 function merge(d, last, nowMs) {
   if (d.detail || !last || !last.detail) return d
-  if (nowMs - last.at > 20000) return d
+  var age = nowMs - last.at
+  if (age < 0 || age > 20000) return d
   d.top = last.top
   d.topReady = last.topReady === true
   if (!d.why || !d.why.warn) d.why = last.why
@@ -398,9 +399,18 @@ function alerts(d, streaks) {
 var HISTORY_MS = 180 * 1000
 
 function pushHistory(list, d, nowMs) {
-  var out = []
-  for (var i = 0; i < list.length; i++)
-    if (nowMs - list[i].t <= HISTORY_MS) out.push(list[i])
+  var n = list.length, out = []
+  var cutoff = nowMs - HISTORY_MS
+  if (n > 0 && list[n - 1].t <= nowMs) {
+    var lo = 0
+    while (lo < n && list[lo].t < cutoff) lo++
+    out = lo > 0 ? list.slice(lo) : list.slice(0)
+  } else {
+    for (var i = 0; i < n; i++) {
+      var age = nowMs - list[i].t
+      if (age >= 0 && age <= HISTORY_MS) out.push(list[i])
+    }
+  }
   if (d.ok) out.push({ t: nowMs, v: d.strain, stalled: d.stalled })
   return out
 }
