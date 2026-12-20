@@ -743,6 +743,7 @@ class Sampler:
         max_procs = self.max_walk_procs
         ticks, groups, live = {}, {}, set()
         scanned = 0
+        non_digits = 0
         truncated = False
         try:
             it = os.scandir(proc)
@@ -753,7 +754,8 @@ class Sampler:
                 for dent in it:
                     entry = dent.name
                     if not entry.isdigit():
-                        if clock() >= deadline:
+                        non_digits += 1
+                        if non_digits % 64 == 0 and clock() >= deadline:
                             truncated = True
                             break
                         continue
