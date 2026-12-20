@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import select
 import stat
 import sys
 import time
@@ -39,6 +40,14 @@ TOP_N = 6
 # minutes, which is the wrong answer to "what is busy right now".
 MAX_WINDOW = 30.0
 MIN_WINDOW = 0.25
+# Work budgets for per-sample process and thread walks so a huge /proc or slow
+# I/O cannot stall a sample indefinitely.
+MAX_WALK_PROCS = 2048
+MAX_WALK_SECONDS = 1.5
+MAX_SHADER_THREADS = 4096
+MAX_SHADER_SECONDS = 0.5
+# Cap on already-queued commands coalesced per turn so stale backlog stays bounded.
+MAX_QUEUED_DRAIN = 256
 
 
 # ------------------------------------------------------------------ reading
@@ -424,10 +433,16 @@ def short_gpu_name(name):
 # ------------------------------------------------------------------ sampler
 
 class Sampler:
-    def __init__(self, root="/", clock=time.monotonic, nvml=None):
+    def __init__(self, root="/", clock=time.monotonic, nvml=None,
+                 max_walk_procs=MAX_WALK_PROCS, max_walk_seconds=MAX_WALK_SECONDS,
+                 max_shader_threads=MAX_SHADER_THREADS, max_shader_seconds=MAX_SHADER_SECONDS):
         self.proc = os.path.join(root, "proc")
         self.sys = os.path.join(root, "sys")
         self.clock = clock
+        self.max_walk_procs = max(1, int(max_walk_procs))
+        self.max_walk_seconds = max(0.0, float(max_walk_seconds))
+        self.max_shader_threads = max(1, int(max_shader_threads))
+        self.max_shader_seconds = max(0.0, float(max_shader_seconds))
         self.hz = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
         self.page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
         self.nvml = nvml if nvml is not None else Nvml()
@@ -713,7 +728,8 @@ class Sampler:
 
     def walk(self, now, vram):
         """Every process's CPU since the last walk, grouped by what a person
-        would call the program."""
+        would call the program. Bounded by both process count and monotonic
+        wall-clock time so a huge /proc or slow I/O cannot stall the sampler."""
         prev_t, prev = self.proc_prev if self.proc_prev else (None, {})
         window = (now - prev_t) if prev_t is not None else None
         usable = window is not None and MIN_WINDOW <= window <= MAX_WINDOW
@@ -722,64 +738,90 @@ class Sampler:
         page = self.page
         names = self.names
         clean_comm = self._clean_comm
+        clock = self.clock
+        deadline = clock() + self.max_walk_seconds
+        max_procs = self.max_walk_procs
         ticks, groups, live = {}, {}, set()
-        for entry in listdir(proc):
-            if not entry.isdigit():
-                continue
-            raw = read_bytes(f"{proc}/{entry}/stat", 4096)
-            if not raw:
-                continue
-            lp, rp = raw.find(b"("), raw.rfind(b")")
-            if lp < 0 or rp < lp:
-                continue
-            rest = raw[rp + 2:].split()
-            if len(rest) < 22:
-                continue
-            pid = int(entry)
-            try:
-                key = (pid, int(rest[19]))
-                t = int(rest[11]) + int(rest[12])
-                rss = int(rest[21]) * page
-                ppid = int(rest[1])
-            except ValueError:
-                continue
-            ticks[key] = t
-            live.add(key)
-            prev_ticks = prev.get(key)
-            cpu = (t - prev_ticks) * inv_hz_win if (usable and prev_ticks is not None and t >= prev_ticks) else 0.0
-            pvram = vram.get(pid, 0)
-            kthread = ppid == 2 or pid == 2
-            ng = names.get(key)
-            if ng is None:
-                comm_b = raw[lp + 1:rp]
-                if cpu >= 0.5 or rss >= 64 << 20 or pvram > 0 or kthread:
-                    comm = comm_b.decode("utf-8", "replace")
-                    argv = []
-                    if not kthread:
-                        craw = read_bytes(os.path.join(proc, entry, "cmdline"), 8192) or b""
-                        argv = [a.decode("utf-8", "replace") for a in craw.split(b"\0")[:8]]
-                    ng = names[key] = describe(comm, argv, kthread)
-                else:
-                    cn = clean_comm.get(comm_b)
-                    if cn is None:
-                        cn = clean(comm_b.decode("utf-8", "replace")) or "?"
-                        if len(clean_comm) < 2048:
-                            clean_comm[comm_b] = cn
-                    ng = (cn, False)
-            name, game = ng
-            g = groups.get(name)
-            if g is None:
-                g = groups[name] = {"name": name, "pid": pid, "n": 0, "cpu": 0.0, "rss": 0, "vram": 0,
-                                    "game": False, "_lead": -1.0}
-            g["n"] += 1
-            g["cpu"] += cpu
-            g["rss"] += rss
-            g["vram"] += pvram
-            if game:
-                g["game"] = True
-            weight = cpu * 1e12 + rss
-            if weight > g["_lead"]:
-                g["_lead"], g["pid"] = weight, pid
+        scanned = 0
+        truncated = False
+        try:
+            it = os.scandir(proc)
+        except OSError:
+            it = None
+        if it is not None:
+            with it:
+                for dent in it:
+                    entry = dent.name
+                    if not entry.isdigit():
+                        if clock() >= deadline:
+                            truncated = True
+                            break
+                        continue
+                    if scanned >= max_procs or clock() >= deadline:
+                        truncated = True
+                        break
+                    scanned += 1
+                    raw = read_bytes(f"{proc}/{entry}/stat", 4096)
+                    if not raw:
+                        continue
+                    lp, rp = raw.find(b"("), raw.rfind(b")")
+                    if lp < 0 or rp < lp:
+                        continue
+                    rest = raw[rp + 2:].split()
+                    if len(rest) < 22:
+                        continue
+                    pid = int(entry)
+                    try:
+                        key = (pid, int(rest[19]))
+                        t = int(rest[11]) + int(rest[12])
+                        rss = int(rest[21]) * page
+                        ppid = int(rest[1])
+                    except ValueError:
+                        continue
+                    ticks[key] = t
+                    live.add(key)
+                    prev_ticks = prev.get(key)
+                    cpu = (t - prev_ticks) * inv_hz_win if (usable and prev_ticks is not None and t >= prev_ticks) else 0.0
+                    pvram = vram.get(pid, 0)
+                    kthread = ppid == 2 or pid == 2
+                    ng = names.get(key)
+                    if ng is None:
+                        comm_b = raw[lp + 1:rp]
+                        if cpu >= 0.5 or rss >= 64 << 20 or pvram > 0 or kthread:
+                            comm = comm_b.decode("utf-8", "replace")
+                            if not kthread:
+                                if clock() >= deadline:
+                                    truncated = True
+                                    ng = (clean(comm) or "?", False)
+                                else:
+                                    craw = read_bytes(os.path.join(proc, entry, "cmdline"), 8192) or b""
+                                    argv = [a.decode("utf-8", "replace") for a in craw.split(b"\0")[:8]]
+                                    ng = names[key] = describe(comm, argv, kthread)
+                            else:
+                                ng = names[key] = describe(comm, [], True)
+                        else:
+                            cn = clean_comm.get(comm_b)
+                            if cn is None:
+                                cn = clean(comm_b.decode("utf-8", "replace")) or "?"
+                                if len(clean_comm) < 2048:
+                                    clean_comm[comm_b] = cn
+                            ng = (cn, False)
+                    name, game = ng
+                    g = groups.get(name)
+                    if g is None:
+                        g = groups[name] = {"name": name, "pid": pid, "n": 0, "cpu": 0.0, "rss": 0, "vram": 0,
+                                            "game": False, "_lead": -1.0}
+                    g["n"] += 1
+                    g["cpu"] += cpu
+                    g["rss"] += rss
+                    g["vram"] += pvram
+                    if game:
+                        g["game"] = True
+                    weight = cpu * 1e12 + rss
+                    if weight > g["_lead"]:
+                        g["_lead"], g["pid"] = weight, pid
+                    if truncated:
+                        break
         self.proc_prev = (now, ticks)
         for key in list(names):
             if key not in live:
@@ -793,7 +835,7 @@ class Sampler:
         def best(field, floor):
             return heapq.nlargest(TOP_N, (g for g in out if g[field] > floor), key=lambda g: g[field])
 
-        return {"cpu": best("cpu", 0.1) if usable else [], "mem": best("rss", 0), "vram": best("vram", 0)}, usable
+        return {"cpu": best("cpu", 0.1) if usable else [], "mem": best("rss", 0), "vram": best("vram", 0)}, usable, truncated
 
     def shader_cpu(self, now, pid):
         """CPU spent by one process's shader-compiling threads, in % of a core."""
@@ -801,22 +843,36 @@ class Sampler:
         task = os.path.join(self.proc, str(pid), "task")
         ticks, total = {}, 0.0
         window = now - prev_t if prev_t is not None and prev_pid == pid else None
-        for tid in listdir(task)[:4096]:
-            raw = read_bytes(os.path.join(task, tid, "stat"), 4096)
-            if not raw:
-                continue
-            lp, rp = raw.find(b"("), raw.rfind(b")")
-            rest = raw[rp + 2:].split()
-            if lp < 0 or len(rest) < 13:
-                continue
-            try:
-                t = int(rest[11]) + int(rest[12])
-            except ValueError:
-                continue
-            ticks[tid] = t
-            if window and MIN_WINDOW <= window <= MAX_WINDOW and tid in prev and t >= prev[tid]:
-                if SHADER_THREAD.search(raw[lp + 1:rp].decode("utf-8", "replace")):
-                    total += (t - prev[tid]) / self.hz / window * 100.0
+        clock = self.clock
+        deadline = clock() + self.max_shader_seconds
+        max_threads = self.max_shader_threads
+        scanned = 0
+        try:
+            it = os.scandir(task)
+        except OSError:
+            it = None
+        if it is not None:
+            with it:
+                for dent in it:
+                    if scanned >= max_threads or clock() >= deadline:
+                        break
+                    scanned += 1
+                    tid = dent.name
+                    raw = read_bytes(os.path.join(task, tid, "stat"), 4096)
+                    if not raw:
+                        continue
+                    lp, rp = raw.find(b"("), raw.rfind(b")")
+                    rest = raw[rp + 2:].split()
+                    if lp < 0 or len(rest) < 13:
+                        continue
+                    try:
+                        t = int(rest[11]) + int(rest[12])
+                    except ValueError:
+                        continue
+                    ticks[tid] = t
+                    if window and MIN_WINDOW <= window <= MAX_WINDOW and tid in prev and t >= prev[tid]:
+                        if SHADER_THREAD.search(raw[lp + 1:rp].decode("utf-8", "replace")):
+                            total += (t - prev[tid]) / self.hz / window * 100.0
         self.thread_prev = (now, pid, ticks)
         return round(total, 1)
 
@@ -887,10 +943,13 @@ class Sampler:
         }
         s["flags"] = flags(s)
         if detail:
-            top, usable = self.walk(now, vram)
+            top, usable, truncated = self.walk(now, vram)
             s["top"] = top
             s["topReady"] = usable
-            s["shaderCpu"] = self.shader_cpu(now, top["cpu"][0]["pid"]) if top["cpu"] and top["cpu"][0]["cpu"] >= 100 else 0
+            s["topTruncated"] = truncated
+            s["shaderCpu"] = self.shader_cpu(now, top["cpu"][0]["pid"]) if (
+                not truncated and top["cpu"] and top["cpu"][0]["cpu"] >= 100
+            ) else 0
             s["why"] = explain(s)
         return s
 
@@ -914,6 +973,67 @@ def flags(s):
     }
 
 
+def _parse_command(line):
+    words = line.decode("ascii", "replace").split()
+    if not words or words[0] != "sample":
+        return None
+    return "detail" in words[1:]
+
+
+def _stdin_ready(stdin):
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    try:
+        readable, _, _ = select.select([fd], [], [], 0)
+        return bool(readable)
+    except (OSError, ValueError):
+        return False
+
+
+def read_command(stdin, drain=False, max_drain=MAX_QUEUED_DRAIN):
+    """Read the next 'sample [detail]' command, returning bool detail or None on EOF.
+    Oversized lines (>256 bytes) are discarded safely. When drain is True, any
+    already-queued commands on stdin are coalesced into one request (keeping
+    detail=True if any queued request asked for it) so stale backlog cannot
+    accumulate unboundedly."""
+    detail = None
+    skip_rest = False
+    while detail is None:
+        line = stdin.readline(256)
+        if not line:
+            return None
+        ended = line.endswith(b"\n")
+        if skip_rest:
+            skip_rest = not ended
+            continue
+        if len(line) == 256 and not ended:
+            skip_rest = True
+            continue
+        parsed = _parse_command(line)
+        if parsed is not None:
+            detail = parsed
+    if drain:
+        drained = 0
+        while drained < max_drain and _stdin_ready(stdin):
+            line = stdin.readline(256)
+            if not line:
+                break
+            drained += 1
+            ended = line.endswith(b"\n")
+            if skip_rest:
+                skip_rest = not ended
+                continue
+            if len(line) == 256 and not ended:
+                skip_rest = True
+                continue
+            parsed = _parse_command(line)
+            if parsed is True:
+                detail = True
+    return detail
+
+
 def main(argv):
     sampler = Sampler()
     if "--once" in argv:
@@ -922,19 +1042,20 @@ def main(argv):
         time.sleep(1.0)
         print(json.dumps(sampler.sample(detail), indent=2, ensure_ascii=False))
         return 0
-    stdin = sys.stdin.buffer
+    # Use the unbuffered raw stream so select() accurately reflects unread
+    # kernel pipe backlog rather than bytes pre-fetched into BufferedReader.
+    stdin = getattr(sys.stdin.buffer, "raw", sys.stdin.buffer)
     out = sys.stdout
+    sampled = False
     while True:
-        line = stdin.readline(256)
-        if not line:
+        detail = read_command(stdin, drain=sampled)
+        if detail is None:
             return 0
-        words = line.decode("ascii", "replace").split()
-        if not words or words[0] != "sample":
-            continue
         try:
-            s = sampler.sample(detail="detail" in words[1:])
+            s = sampler.sample(detail=detail)
         except Exception as exc:  # one bad read must not end the stream
             s = {"ok": False, "error": clean(type(exc).__name__, 40)}
+        sampled = True
         try:
             out.write(json.dumps(s, separators=(",", ":"), ensure_ascii=False) + "\n")
             out.flush()

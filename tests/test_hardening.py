@@ -115,6 +115,24 @@ class Hardening(unittest.TestCase):
         self.assertIn("root.buf.length + chunk.length > root.maxLine", service)
         self.assertIn("sampler.signal(15)", service)
 
+    def test_walk_has_work_budget_and_backlog_coalescing(self):
+        text = SAMPLER.read_text()
+        for sym in ("MAX_WALK_PROCS", "MAX_WALK_SECONDS", "MAX_SHADER_THREADS",
+                    "MAX_SHADER_SECONDS", "MAX_QUEUED_DRAIN", "os.scandir", "read_command"):
+            self.assertIn(sym, text, sym)
+
+    def test_service_cancels_and_restarts_stalled_sampler(self):
+        service = (ROOT / "Service.qml").read_text()
+        for sym in ("stallTimeoutMs", "killGraceMs", "property bool restarting: false",
+                    "id: stallTimer", "id: killTimer", "function cancelStalled()",
+                    "sampler.signal(15)", "sampler.signal(9)",
+                    "running: sampler.running && !root.restarting",
+                    "stallTimer.stop()", "killTimer.stop()"):
+            self.assertIn(sym, service, sym)
+        # request() must never fall through to sampler.write while waiting is true.
+        self.assertNotIn("if (waiting && now - askedAt < 10000) return", service)
+        self.assertRegex(service, r"if \(waiting\)\s*\{\s*if \(now - askedAt >= stallTimeoutMs\) cancelStalled\(\)\s*return\s*\}")
+
     def test_sampler_stays_read_only(self):
         text = SAMPLER.read_text()
         for bad in ("subprocess", "os.system", "os.popen", "shell=True", "socket", "urllib", "O_WRONLY",

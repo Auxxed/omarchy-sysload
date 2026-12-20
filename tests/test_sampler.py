@@ -390,6 +390,63 @@ class Processes(Base):
         self.assertEqual(out["shaderCpu"], 190.0)
         self.assertEqual(out["why"]["level"], "info")
         self.assertIn("Borderlands 4 is compiling shaders", out["why"]["text"])
+        self.assertFalse(out["topTruncated"])
+
+    def test_walk_respects_process_count_budget(self):
+        t = self.tree
+        for pid in range(100, 125):
+            t.process(pid, "worker%d" % pid, 50, rss_pages=20000, cmdline=b"/usr/bin/worker\0")
+        s = sampler.Sampler(root=self.tmp.name, clock=self.clock, nvml=self.nvml, max_walk_procs=5)
+        s.hz, s.page = 100, 4096
+        out = s.sample(True)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["topTruncated"])
+        self.assertLessEqual(len(s.proc_prev[1]), 5)
+        self.assertLessEqual(len(s.names), 5)
+
+        full = self.sampler()
+        out_full = full.sample(True)
+        self.assertFalse(out_full["topTruncated"])
+        self.assertEqual(len(full.proc_prev[1]), 25)
+
+    def test_walk_respects_monotonic_time_budget(self):
+        t = self.tree
+        for pid in range(200, 220):
+            threads = {pid * 10 + 1: ("PSOPrecompile 1", 500)}
+            t.process(pid, "GameThread", 100, rss_pages=20000, cmdline=BL4, threads=threads)
+
+        class SteppingClock:
+            def __init__(self):
+                self.t = 1000.0
+
+            def __call__(self):
+                self.t += 0.4
+                return self.t
+
+        clock = SteppingClock()
+        s = sampler.Sampler(root=self.tmp.name, clock=clock, nvml=self.nvml, max_walk_seconds=1.0)
+        s.hz, s.page = 100, 4096
+        out = s.sample(True)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["topTruncated"])
+        self.assertGreater(len(s.proc_prev[1]), 0)
+        self.assertLess(len(s.proc_prev[1]), 20)
+        self.assertEqual(out["shaderCpu"], 0)
+
+    def test_shader_cpu_respects_thread_and_time_budgets(self):
+        t = self.tree
+        threads = {300 + i: ("PSOPrecompile %d" % i, 100) for i in range(12)}
+        t.process(20, "GameThread", 500, cmdline=BL4, threads=threads)
+
+        s = sampler.Sampler(root=self.tmp.name, clock=self.clock, nvml=self.nvml, max_shader_threads=4)
+        s.hz, s.page = 100, 4096
+        s.shader_cpu(self.clock.t, 20)
+        self.assertLessEqual(len(s.thread_prev[2]), 4)
+
+        s_zero = sampler.Sampler(root=self.tmp.name, clock=self.clock, nvml=self.nvml, max_shader_seconds=0.0)
+        s_zero.hz, s_zero.page = 100, 4096
+        self.assertEqual(s_zero.shader_cpu(self.clock.t, 20), 0.0)
+        self.assertEqual(len(s_zero.thread_prev[2]), 0)
 
 
 def sample(**over):
@@ -506,6 +563,54 @@ class Stream(unittest.TestCase):
         self.assertFalse(first["detail"])
         self.assertTrue(second["detail"])
         self.assertIn("top", second)
+        self.assertEqual(err, b"")
+
+    def test_queued_stale_requests_are_coalesced(self):
+        proc = subprocess.Popen(["/usr/bin/python3", "-I", "-S", str(ROOT / "bin" / "sampler.py")],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            proc.stdin.write(b"sample\n")
+            proc.stdin.flush()
+            first = json.loads(proc.stdout.readline())
+            # Flood stdin with stale requests while the stream is active; all
+            # queued lines must coalesce into one fresh sample preserving detail.
+            proc.stdin.write(b"sample\n" * 24 + b"sample detail\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+            rest = [json.loads(line) for line in proc.stdout.read().splitlines() if line.strip()]
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        err = proc.stderr.read()
+        proc.stdout.close()
+        proc.stderr.close()
+        self.assertTrue(first["ok"])
+        self.assertFalse(first["detail"])
+        self.assertEqual(len(rest), 1)
+        self.assertTrue(rest[0]["ok"])
+        self.assertTrue(rest[0]["detail"])
+        self.assertIn("top", rest[0])
+        self.assertEqual(err, b"")
+
+    def test_oversized_stdin_line_is_discarded(self):
+        proc = subprocess.Popen(["/usr/bin/python3", "-I", "-S", str(ROOT / "bin" / "sampler.py")],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            proc.stdin.write(b"x" * 300 + b"sample\n" + b"sample\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+            lines = [json.loads(line) for line in proc.stdout.read().splitlines() if line.strip()]
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        err = proc.stderr.read()
+        proc.stdout.close()
+        proc.stderr.close()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0]["ok"])
+        self.assertFalse(lines[0]["detail"])
         self.assertEqual(err, b"")
 
 

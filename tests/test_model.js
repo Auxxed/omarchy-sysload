@@ -214,4 +214,113 @@ test("an empty program list says whether it was measured at all", () => {
   assert.strictEqual(M.empty().topReady, false)
 })
 
+// Extract a named JS function from Service.qml by brace matching so we can
+// test the real stall-recovery state machine under Node without Qt.
+function extractQmlFunction(qml, name) {
+  const re = new RegExp("function\\s+" + name + "\\s*\\([^)]*\\)\\s*\\{")
+  const m = re.exec(qml)
+  assert.ok(m, "missing function " + name + " in Service.qml")
+  let depth = 1, i = m.index + m[0].length
+  while (depth > 0 && i < qml.length) {
+    if (qml[i] === "{") depth++
+    else if (qml[i] === "}") depth--
+    i++
+  }
+  assert.strictEqual(depth, 0, "unterminated function " + name)
+  return qml.slice(m.index, i)
+}
+
+test("Service.qml cancels and restarts a stalled sampler instead of queuing stale requests", () => {
+  const qml = fs.readFileSync(path.join(__dirname, "..", "Service.qml"), "utf8")
+  const fnSrc = [
+    extractQmlFunction(qml, "cancelStalled"),
+    extractQmlFunction(qml, "request"),
+    extractQmlFunction(qml, "receive")
+  ].join("\n")
+
+  function makeTimer() {
+    return {
+      running: false, starts: 0, stops: 0,
+      restart() { this.running = true; this.starts++ },
+      stop() { this.running = false; this.stops++ }
+    }
+  }
+
+  let nowMs = 1000
+  const fakeDate = { now: () => nowMs }
+  const sampler = {
+    running: true, writes: [], signals: [],
+    write(s) { this.writes.push(s) },
+    signal(sig) { this.signals.push(sig) }
+  }
+  const stallTimer = makeTimer()
+  const killTimer = makeTimer()
+  const primeTimer = makeTimer()
+  const firstTimer = makeTimer()
+  const healthyTimer = makeTimer()
+
+  const harness = new Function(
+    "Date", "Model", "sampler", "stallTimer", "killTimer", "primeTimer", "firstTimer", "healthyTimer",
+    `
+    let stopping = false, restarting = false, waiting = false, watching = true
+    let askedAt = 0, ticks = 0, buf = "", sampledAt = 0
+    let d = Model.empty(), lastDetail = null, history = []
+    function checkAlerts() {}
+    const stallTimeoutMs = 10000
+    ${fnSrc}
+    return {
+      request, cancelStalled, receive,
+      state: () => ({ stopping, restarting, waiting, askedAt, ticks, buf, sampledAt, d }),
+      onProcessStopped: () => { restarting = false; waiting = false; askedAt = 0; buf = ""; sampler.running = false },
+      onProcessStarted: () => { restarting = false; waiting = false; askedAt = 0; buf = ""; sampler.running = true }
+    }
+    `
+  )(fakeDate, M, sampler, stallTimer, killTimer, primeTimer, firstTimer, healthyTimer)
+
+  // 1. Initial request writes once and arms stallTimer.
+  harness.request()
+  assert.deepStrictEqual(sampler.writes, ["sample detail\n"])
+  assert.strictEqual(harness.state().waiting, true)
+  assert.strictEqual(stallTimer.running, true)
+
+  // 2. Tick before stall threshold neither writes again nor signals.
+  nowMs = 6000
+  harness.request()
+  assert.strictEqual(sampler.writes.length, 1)
+  assert.deepStrictEqual(sampler.signals, [])
+
+  // 3. Tick past stall threshold cancels/restarts instead of writing a 2nd request.
+  nowMs = 12000
+  harness.request()
+  assert.strictEqual(sampler.writes.length, 1, "must not write into a stalled sampler")
+  assert.deepStrictEqual(sampler.signals, [15])
+  assert.strictEqual(harness.state().restarting, true)
+  assert.strictEqual(harness.state().waiting, false)
+  assert.strictEqual(killTimer.running, true)
+  assert.strictEqual(stallTimer.running, false)
+
+  // 4. Additional ticks while restarting do not write or re-signal.
+  nowMs = 15000
+  harness.request()
+  assert.strictEqual(sampler.writes.length, 1)
+  assert.deepStrictEqual(sampler.signals, [15])
+
+  // 5. Late stdout from the dying process is ignored while restarting.
+  harness.receive(JSON.stringify(sample({ cpu: { busy: 0.9 } })))
+  assert.strictEqual(harness.state().sampledAt, 0)
+
+  // 6. After restart, telemetry resumes normally.
+  harness.onProcessStopped()
+  harness.onProcessStarted()
+  nowMs = 20000
+  harness.request()
+  assert.strictEqual(sampler.writes.length, 2)
+  assert.strictEqual(harness.state().waiting, true)
+  harness.receive(JSON.stringify(sample({ cpu: { busy: 0.42 } })))
+  assert.strictEqual(harness.state().waiting, false)
+  assert.strictEqual(stallTimer.running, false)
+  assert.strictEqual(harness.state().sampledAt, 20000)
+  assert.strictEqual(harness.state().d.cpu, 0.42)
+})
+
 console.log(passed + " passed")
