@@ -562,7 +562,7 @@ Panel {
 
           Text {
             width: parent.width
-            text: "System Load " + root.version + " · ← → lists · R refresh · B btop · S settings"
+            text: "v" + root.version + " · ← → lists · R refresh · B btop · S settings"
             textFormat: Text.PlainText
             elide: Text.ElideRight
             opacity: 0.45
