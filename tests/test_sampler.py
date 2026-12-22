@@ -4,6 +4,10 @@
     python3 -I tests/test_sampler.py
 """
 
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -612,6 +616,38 @@ class Stream(unittest.TestCase):
         self.assertTrue(lines[0]["ok"])
         self.assertFalse(lines[0]["detail"])
         self.assertEqual(err, b"")
+
+
+def load_cli():
+    loader = importlib.machinery.SourceFileLoader("sysload_cli", str(ROOT / "bin" / "sysload-cli"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+class CliTest(unittest.TestCase):
+    """The CLI reads what the sampler writes, key for key."""
+
+    def run_cli(self, sample, *args):
+        cli = load_cli()
+        cli.sample = lambda detail=False: (0, sample)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(list(args)), 0)
+        return out.getvalue().strip()
+
+    SAMPLE = {"ok": True, "cpu": {"busy": 0.42}, "gpu": {"util": 0.95, "memUsed": 2 * GB, "memTotal": 8 * GB},
+              "mem": {"total": 32 * GB, "available": 24 * GB}, "flags": {}}
+
+    def test_loads_are_percentages(self):
+        self.assertEqual(self.run_cli(self.SAMPLE), "Flat out (GPU 95%) \u2014 CPU 42%  GPU 95%  RAM 25%")
+
+    def test_a_stall_reads_as_struggling(self):
+        stuck = dict(self.SAMPLE, flags={"memStall": True, "gpuThermal": True, "ioStall": False})
+        bar = json.loads(self.run_cli(stuck, "--waybar"))
+        self.assertEqual(bar["class"], "critical")
+        self.assertIn("Struggling: GPU heat, memory", bar["tooltip"])
+        self.assertIn("CPU: 42%", bar["tooltip"])
 
 
 if __name__ == "__main__":

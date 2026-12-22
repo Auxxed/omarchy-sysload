@@ -29,22 +29,37 @@ def sample(detail: bool = False) -> tuple[int, dict]:
         return res.returncode or 1, {"ok": False, "error": res.stderr.strip() or "sampler failed"}
 
 
-def peak_pct(s: dict) -> tuple[str, int]:
-    candidates = []
-    cpu = s.get("cpu") or {}
-    if isinstance(cpu.get("pct"), (int, float)):
-        candidates.append(("CPU", int(round(cpu["pct"]))))
+# The sampler's flags, in the order the panel names them.
+STUCK = (("cpuThrottling", "CPU throttling"), ("gpuThermal", "GPU heat"), ("vramFull", "video memory full"),
+         ("memStall", "memory"), ("ioStall", "disk"))
+
+
+def percents(s: dict) -> dict:
+    """CPU, GPU, VRAM and RAM in percent, for those the sample has. The
+    sampler reports CPU and GPU load as fractions of 1."""
+    out = {}
+    busy = (s.get("cpu") or {}).get("busy")
+    if isinstance(busy, (int, float)):
+        out["CPU"] = int(round(100 * busy))
     gpu = s.get("gpu") or {}
     if isinstance(gpu.get("util"), (int, float)):
-        candidates.append(("GPU", int(round(gpu["util"]))))
+        out["GPU"] = int(round(100 * gpu["util"]))
     if gpu.get("memTotal"):
-        candidates.append(("VRAM", int(round(100 * (gpu.get("memUsed") or 0) / gpu["memTotal"]))))
+        out["VRAM"] = int(round(100 * (gpu.get("memUsed") or 0) / gpu["memTotal"]))
     mem = s.get("mem") or {}
     if mem.get("total") and mem.get("available") is not None:
-        candidates.append(("RAM", int(round(100 * (mem["total"] - mem["available"]) / mem["total"]))))
-    if not candidates:
-        return ("Load", 0)
-    return max(candidates, key=lambda x: x[1])
+        out["RAM"] = int(round(100 * (mem["total"] - mem["available"]) / mem["total"]))
+    return out
+
+
+def peak_pct(s: dict) -> tuple[str, int]:
+    candidates = list(percents(s).items())
+    return max(candidates, key=lambda x: x[1]) if candidates else ("Load", 0)
+
+
+def stuck(s: dict) -> list[str]:
+    flags = s.get("flags") or {}
+    return [words for key, words in STUCK if flags.get(key)]
 
 
 def main(argv: list[str]) -> int:
@@ -60,23 +75,21 @@ def main(argv: list[str]) -> int:
         print(json.dumps({"text": "Load --", "tooltip": "Sampler unavailable", "class": "idle"}) if "--waybar" in argv else "Sampler failed")
         return 1
     label, pct = peak_pct(data)
-    stuck = data.get("stuck") or {}
-    struggling = any(stuck.values()) if isinstance(stuck, dict) else False
-    cpu_pct = int(round((data.get("cpu") or {}).get("pct") or 0))
-    gpu_pct = (data.get("gpu") or {}).get("util")
-    mem = data.get("mem") or {}
-    ram_pct = int(round(100 * (mem["total"] - mem["available"]) / mem["total"])) if mem.get("total") and mem.get("available") is not None else 0
+    have = percents(data)
+    stalls = stuck(data)
+    struggling = bool(stalls)
+    cpu_pct, gpu_pct, ram_pct = have.get("CPU", 0), have.get("GPU"), have.get("RAM", 0)
     if "--waybar" in argv:
         tips = [f"CPU: {cpu_pct}%", f"RAM: {ram_pct}%"]
-        if isinstance(gpu_pct, (int, float)):
-            tips.append(f"GPU: {int(round(gpu_pct))}%")
+        if gpu_pct is not None:
+            tips.append(f"GPU: {gpu_pct}%")
         if struggling:
-            tips.append("Struggling: " + ", ".join(k for k, v in stuck.items() if v))
+            tips.append("Struggling: " + ", ".join(stalls))
         cls = "critical" if struggling else ("busy" if pct >= 80 else "normal")
         print(json.dumps({"text": f"{label} {pct}%", "tooltip": "\n".join(tips), "class": cls}, separators=(",", ":")))
         return 0
     mood = "Struggling" if struggling else ("Flat out" if pct >= 80 else "Normal")
-    gpu_s = f"  GPU {int(round(gpu_pct))}%" if isinstance(gpu_pct, (int, float)) else ""
+    gpu_s = f"  GPU {gpu_pct}%" if gpu_pct is not None else ""
     print(f"{mood} ({label} {pct}%) — CPU {cpu_pct}%{gpu_s}  RAM {ram_pct}%")
     return 0
 
