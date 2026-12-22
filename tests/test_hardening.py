@@ -126,7 +126,7 @@ class Hardening(unittest.TestCase):
         for sym in ("stallTimeoutMs", "killGraceMs", "property bool restarting: false",
                     "id: stallTimer", "id: killTimer", "function cancelStalled()",
                     "sampler.signal(15)", "sampler.signal(9)",
-                    "running: sampler.running && !root.restarting",
+                    "running: !!root && sampler.running && !root.restarting",
                     "stallTimer.stop()", "killTimer.stop()"):
             self.assertIn(sym, service, sym)
         # request() must never fall through to sampler.write while waiting is true.

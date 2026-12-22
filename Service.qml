@@ -133,7 +133,7 @@ Item {
   Timer {
     id: healthyTimer
     interval: 60000
-    running: sampler.running && !root.restarting
+    running: !!root && sampler.running && !root.restarting
     onTriggered: if (root && !root.restarting) root.failures = 0
   }
 
@@ -206,7 +206,7 @@ Item {
   Timer {
     id: pollTimer
     interval: root.watching ? root.openInterval : root.idleInterval
-    running: sampler.running && !root.restarting
+    running: !!root && sampler.running && !root.restarting
     repeat: true
     onTriggered: if (root && !root.stopping) root.request()
   }
